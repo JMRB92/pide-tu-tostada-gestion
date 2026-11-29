@@ -1,4 +1,4 @@
-name: Validación v1.27 - recuperación global y reconciliación
+name: Validación v1.27 - recuperación global y reconciliación reforzada
 on:
   workflow_dispatch:
   push:
@@ -1071,6 +1071,8 @@ jobs:
           cd "$RUNNER_TEMP/tostada-tests"
           cp "$GITHUB_WORKSPACE/recovery-source/validation-v127/recovery-v127.mjs" docs/
           cp "$GITHUB_WORKSPACE/recovery-source/validation-v127/recovery-v127.test.mjs" tests/
+          cp "$GITHUB_WORKSPACE/recovery-source/validation-v127/recovery-cli.mjs" tools/
+          node --check tools/recovery-cli.mjs
           python3 - <<'PY'
           from pathlib import Path
           import json
@@ -1138,6 +1140,7 @@ jobs:
         with:
           name: v127-recovery-source
           path: |
+            ${{ runner.temp }}/tostada-tests/tools/recovery-cli.mjs
             ${{ runner.temp }}/tostada-tests/docs/recovery-v127.mjs
             ${{ runner.temp }}/tostada-tests/tests/recovery-v127.test.mjs
             ${{ runner.temp }}/tostada-tests/docs/core.mjs
