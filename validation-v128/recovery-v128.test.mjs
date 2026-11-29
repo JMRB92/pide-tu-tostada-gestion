@@ -70,3 +70,8 @@ test('configuración cerrada, edición de cantidades y rotación sin dependencia
  assert.throws(()=>reconcilePlan(shuffled,cur,[a.id,a.id]),/Autorizaciones inválidas/);
  await db.doc('config/main').set({base:{settings:{enabled:true}}});await assert.rejects(exportGlobal128(db,password),/legado no cerrada/);
 });
+
+test('CLI exige exclusividad, exporta sin sobrescribir y restaura con comprobación previa',async()=>{
+ const fs=await import('node:fs/promises'),os=await import('node:os'),path=await import('node:path'),{execFile}=await import('node:child_process'),{promisify}=await import('node:util');const exec=promisify(execFile),dir=await fs.mkdtemp(path.join(os.tmpdir(),'tostada-v128-')),file=path.join(dir,'demo.enc');const env={...process.env,TOSTADA_BACKUP_PASSPHRASE:password,TOSTADA_DEMO_EXCLUSIVE:'YES'};const invoke=(mode,opts=env)=>exec(process.execPath,['tools/recovery-cli-v128.mjs',mode,file],{env:opts});
+ try{await db.doc('config/main').set({enabled:false});await auth.createUser({uid:'cli-demo'});await assert.rejects(invoke('export',{...env,TOSTADA_DEMO_EXCLUSIVE:'NO'}),/confirme exclusividad/);await invoke('export');assert.equal((await fs.stat(file)).mode&0o777,0o600);await assert.rejects(invoke('export'),/EEXIST/);await clean();assert.deepEqual(JSON.parse((await invoke('check')).stdout),{mode:'check',documents:1,users:1});assert.equal((await inventory(db)).size,0);assert.deepEqual(JSON.parse((await invoke('restore')).stdout),{mode:'restore',documents:1,users:1});assert.equal((await auth.getUser('cli-demo')).uid,'cli-demo');}finally{await fs.rm(dir,{recursive:true,force:true});}
+});
