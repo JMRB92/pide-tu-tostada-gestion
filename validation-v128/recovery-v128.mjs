@@ -24,12 +24,13 @@ export async function authInventory(){const out=new Map();let token='';do{const 
 function records(m){return [...m].sort(([a],[b])=>a.localeCompare(b)).map(([p,v])=>[p,encodeValue(v)]);}
 function decodeRecords(rows,stamp){if(!Array.isArray(rows)||rows.length>200000)throw Error('Inventario inválido');const m=new Map();for(const r of rows){if(!Array.isArray(r)||r.length!==2||!pathOK(r[0])||m.has(r[0]))throw Error('Ruta inválida');const v=decodeValue(r[1],stamp);if(!v||Object.getPrototypeOf(v)!==Object.prototype)throw Error('Documento inválido');m.set(r[0],v);}return m;}
 function same(a,b){if(additive(a,b).length)throw Error('Inventario incompleto');}
-export async function exportGlobal128(db,password){guard(db);const docs=await inventory(db),users=await authInventory();closed(docs);same(docs,await inventory(db));same(users,await authInventory());for(const p of docs.keys())if(!pathOK(p))throw Error('Ruta desconocida');return encryptBackup({format:'tostada-global-demo-2',documents:records(docs),users:[...users.values()]},password);}
-export function readGlobal128(bytes,password,stamp){const p=decryptBackup(bytes,password);if(p.format!=='tostada-global-demo-2'||!Array.isArray(p.users))throw Error('Formato global no válido');const docs=decodeRecords(p.documents,stamp),users=new Map();closed(docs);for(const row of p.users){const u=account(row);if(!eq(u,row)||users.has(u.localId))throw Error('Usuario no válido');users.set(u.localId,u);}return {docs,users};}
+function legacyClosed(docs){const config=docs.get('config/main');if(config&&(config.enabled!==false&&config.base?.settings?.enabled!==false))throw Error('Configuración de legado no cerrada');if(config?.enabled===true||config?.base?.settings?.enabled===true)throw Error('Configuración de legado no cerrada');}
+export async function exportGlobal128(db,password){guard(db);const docs=await inventory(db),users=await authInventory();closed(docs);legacyClosed(docs);same(docs,await inventory(db));same(users,await authInventory());for(const p of docs.keys())if(!pathOK(p))throw Error('Ruta desconocida');return encryptBackup({format:'tostada-global-demo-2',documents:records(docs),users:[...users.values()]},password);}
+export function readGlobal128(bytes,password,stamp){const p=decryptBackup(bytes,password);if(p.format!=='tostada-global-demo-2'||!Array.isArray(p.users))throw Error('Formato global no válido');const docs=decodeRecords(p.documents,stamp),users=new Map();closed(docs);legacyClosed(docs);for(const row of p.users){const u=account(row);if(!eq(u,row)||users.has(u.localId))throw Error('Usuario no válido');users.set(u.localId,u);}return {docs,users};}
 // Resume without a separate progress counter: every imported record must match
 // exactly the encrypted immutable source. Never adopt a different record.
 export async function restoreGlobal128(db,bytes,password,stamp,{apply=false,checkpoint=async()=>{}}={}){
- guard(db);const src=readGlobal128(bytes,password,stamp),dest=await inventory(db);closed(dest);
+ guard(db);const src=readGlobal128(bytes,password,stamp),dest=await inventory(db);closed(dest);legacyClosed(dest);
  const missing=additive(src.docs,dest),users=additive(src.users,await authInventory());
  if(apply){for(const [uid,u] of users){
    const existing=(await authInventory()).get(uid);if(existing){if(!eq(existing,u))throw Error('Conflicto de usuario');continue;}
@@ -56,7 +57,7 @@ function validateDays(base,current,affected){
  }
 }
 export function reconcilePlan(base,current,approvedDeletes=[]){
- if(!base.has('config/main')||!current.has('config/main'))throw Error('Falta configuración');
+ if(!base.has('config/main')||!current.has('config/main'))throw Error('Falta configuración');legacyClosed(base);legacyClosed(current);if(!Array.isArray(approvedDeletes)||approvedDeletes.some(x=>typeof x!=='string')||new Set(approvedDeletes).size!==approvedDeletes.length)throw Error('Autorizaciones inválidas');
  for(const p of [...base.keys(),...current.keys()])if(!pathOK(p)||!legacyBaseline(new Map([[p,{}]])).has(p))throw Error('Ruta no operativa');
  const approved=new Set(approvedDeletes),used=new Set(),affected=new Set(),codes=new Set(),allowedRemoved=new Set();
  for(const [p,o] of orderMap(base)){
@@ -69,8 +70,8 @@ export function reconcilePlan(base,current,approvedDeletes=[]){
  for(const [p,o] of orderMap(current)){if(!validOrder(p,o))throw Error('Pedido inválido');const k=o.date+'|'+o.zone+'|'+o.seq;if(codes.has(k))throw Error('Código duplicado');codes.add(k);if(!base.has(p))affected.add(o.date);}
  for(const [p,v] of base){
   const m=rootPrivate.exec(p);if(m&&current.has(p)&&!eq(v,current.get(p))){const n=current.get(p);if(!hex64(n.hash)||current.get('recovery/'+n.hash)?.id!==m[1]||current.has('recovery/'+v.hash)||!current.has('orders/'+m[1]))throw Error('Rotación incoherente');allowedRemoved.add('recovery/'+v.hash);for(const [g,x] of base)if(g.startsWith('orders/'+m[1]+'/grants/')&&x.hash===v.hash)allowedRemoved.add(g);}
-  if(!current.has(p)&&!allowedRemoved.has(p)&&!grant.test(p))throw Error('Documento eliminado no autorizado: '+p);
  }
+ for(const p of base.keys())if(!current.has(p)&&!allowedRemoved.has(p)&&!grant.test(p))throw Error('Documento eliminado no autorizado: '+p);
  for(const [p,v] of current){const m=rootRecovery.exec(p);if(m&&current.get('privateOrders/'+v.id)?.hash!==m[1])throw Error('Referencia huérfana');const g=grant.exec(p);if(g&&!current.has('orders/'+g[1]))throw Error('Grant huérfano');if(!eq(base.get(p),v)&&p.startsWith('daily/'))affected.add(p.slice(6));if(!eq(base.get(p),v)&&p.startsWith('limits/'))affected.add(p.slice(7,17));}
  validateDays(base,current,affected);
  return [...new Set([...base.keys(),...current.keys()])].sort().filter(p=>!eq(base.get(p),current.get(p)));
