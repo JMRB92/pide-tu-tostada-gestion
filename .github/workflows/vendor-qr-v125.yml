@@ -1,0 +1,36 @@
+name: v1.25 - obtener y verificar lector QR local
+on:
+  push:
+    branches: [validacion-v122]
+    paths: ['.github/workflows/vendor-qr-v125.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  vendor:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - name: Obtener jsQR 1.4.0 y comprobar integridad
+        shell: bash
+        run: |
+          set -eu
+          mkdir -p vendor
+          npm pack jsqr@1.4.0 --ignore-scripts --json > pack.json
+          npm view jsqr@1.4.0 dist.integrity --json > integrity.json
+          node -e "const fs=require('fs'),crypto=require('crypto'),p=require('./pack.json')[0],i=require('./integrity.json');if(p.version!=='1.4.0'||p.integrity!==i||'sha512-'+crypto.createHash('sha512').update(fs.readFileSync(p.filename)).digest('base64')!==i)throw Error('Integridad no válida');fs.writeFileSync('vendor/SOURCE.txt','jsQR 1.4.0; npm dist integrity '+i+'\\n');"
+          tar -xzf jsqr-1.4.0.tgz package/dist/jsQR.js package/LICENSE
+          cp package/dist/jsQR.js vendor/jsQR.js
+          cp package/LICENSE vendor/jsQR-LICENSE.txt
+          (cd vendor && sha256sum jsQR.js jsQR-LICENSE.txt > SHA256SUMS)
+          node -e "const qr=require('./vendor/jsQR.js');if(typeof qr!=='function')throw Error('Lector inválido');console.log('jsQR export OK')"
+          cat vendor/SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jsqr-v125
+          path: vendor/
+          retention-days: 7
+          if-no-files-found: error
