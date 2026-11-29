@@ -61,3 +61,12 @@ test('reversión de 241 cambios: interrupción, detección de conflicto, reanuda
  await db.doc(prefix+'config/main').set({enabled:false,conflict:true});await assert.rejects(applyReconcile(db,plan.bytes,password,stamp,{apply:true}),/Conflicto/);await db.doc(prefix+'config/main').set(base.get('config/main'));
  assert.deepEqual(await applyReconcile(db,plan.bytes,password,stamp,{apply:true}),{total:241,applied:241,pending:0});assert.deepEqual(await applyReconcile(db,plan.bytes,password,stamp,{apply:true}),{total:241,applied:241,pending:0});assert.equal((await db.collection('orders').get()).size,60);
 });
+
+test('configuración cerrada, edición de cantidades y rotación sin dependencia del orden del inventario',async()=>{
+ const base=baseMap();const a=order(1);add(base,a);base.set('daily/'+d1,led(1,1));
+ const shuffled=new Map([...base].reverse());const cur=new Map(shuffled);cur.set('orders/'+a.id,{...a,units:['T001','T001'],version:2});cur.set('limits/'+a.quotaKey,{used:2});cur.set('daily/'+d1,led(2,1));cur.set('privateOrders/'+a.id,{hash:hex(20001)});cur.delete('recovery/'+hex(10001));cur.set('recovery/'+hex(20001),{id:a.id});
+ assert.ok(reconcilePlan(shuffled,cur).length>=5);
+ const opened=new Map(cur);opened.set('config/main',{base:{settings:{enabled:true}}});assert.throws(()=>reconcilePlan(shuffled,opened),/legado no cerrada/);
+ assert.throws(()=>reconcilePlan(shuffled,cur,[a.id,a.id]),/Autorizaciones inválidas/);
+ await db.doc('config/main').set({base:{settings:{enabled:true}}});await assert.rejects(exportGlobal128(db,password),/legado no cerrada/);
+});
