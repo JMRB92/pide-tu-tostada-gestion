@@ -1347,6 +1347,84 @@ jobs:
           finally:
               server.shutdown()
           PY
+      - name: Conectar interfaces a Firebase emulado y probar pedidos desde Chromium
+        if: always() && steps.ui129.outcome == 'success'
+        shell: bash
+        run: |
+          set -eu
+          cd "$RUNNER_TEMP/tostada-tests"
+          npm install --no-audit --no-fund --no-save esbuild@0.25.0
+          cp -a ui ui-e2e
+          python - <<'PY'
+          from pathlib import Path
+          import re
+          for app in ('student','admin'):
+              p=Path('ui-e2e')/app/'firebase.js'
+              s=p.read_text()
+              s=re.sub(r'https://www\.gstatic\.com/firebasejs/11\.10\.0/firebase-(app|auth|firestore|app-check)\.js',r'firebase/\1',s)
+              s=s.replace('import {initializeAuth,','import {connectAuthEmulator,initializeAuth,').replace('import {getFirestore,','import {connectFirestoreEmulator,getFirestore,')
+              s,n=re.subn(r"initializeApp\(\{apiKey:.*?\},", "initializeApp({apiKey:'demo-key',authDomain:'localhost',projectId:'demo-tostada',appId:'demo-app'},",s,count=1)
+              assert n==1
+              anchor='db=getFirestore(app);'
+              assert s.count(anchor)==1
+              s=s.replace(anchor,anchor+"\nif(location.hostname!=='127.0.0.1')throw Error('Entorno de pruebas local obligatorio');\nconnectAuthEmulator(auth,'http://127.0.0.1:9099',{disableWarnings:true});\nconnectFirestoreEmulator(db,'127.0.0.1',8080);")
+              assert 'pide-tu-tostada.firebaseapp.com' not in s
+              p.write_text(s)
+          PY
+          for app in student admin; do
+            node_modules/.bin/esbuild "ui-e2e/$app/firebase.js" --bundle --format=esm --outfile="ui-e2e/$app/firebase.bundle.js"
+            mv "ui-e2e/$app/firebase.bundle.js" "ui-e2e/$app/firebase.js"
+          done
+          cat > tests/e2e-v129.py <<'PY'
+          from pathlib import Path
+          from playwright.sync_api import sync_playwright
+          from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
+          from threading import Thread
+          from functools import partial
+          import json, urllib.request
+          def request(url, data):
+              req=urllib.request.Request(url,data=json.dumps(data).encode(),headers={'Content-Type':'application/json','Authorization':'Bearer owner'},method='POST')
+              with urllib.request.urlopen(req,timeout=10) as r: return json.load(r)
+          admin_uid='YvonyUCyvEbBs18WWf8MiAUwWYu2'
+          request('http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/projects/demo-tostada/accounts',{'localId':admin_uid,'email':'admin@example.test','password':'Test-only-1234','emailVerified':True})
+          server=ThreadingHTTPServer(('127.0.0.1',0),partial(SimpleHTTPRequestHandler,directory=str(Path('ui-e2e').resolve())))
+          Thread(target=server.serve_forever,daemon=True).start()
+          try:
+              with sync_playwright() as p:
+                  browser=p.chromium.launch()
+                  contexts=[]
+                  pages={}
+                  for app in ('student','admin'):
+                      ctx=browser.new_context(service_workers='block')
+                      ctx.route('**/*',lambda route:route.continue_() if route.request.url.startswith('http://127.0.0.1:') else route.abort())
+                      page=ctx.new_page()
+                      page.goto(f'http://127.0.0.1:{server.server_port}/{app}/',wait_until='domcontentloaded')
+                      contexts.append(ctx);pages[app]=page
+                  admin=pages['admin']
+                  result=admin.evaluate("""async () => {
+                    const f=await import('./firebase.js');
+                    await f.auth.authStateReady();
+                    await f.signInWithEmailAndPassword(f.auth,'admin@example.test','Test-only-1234');
+                    if(f.auth.currentUser.uid!==f.ADMIN_UID)throw Error('UID incorrecto');
+                    const core=await import('./core.js');
+                    return {uid:f.auth.currentUser.uid,project:f.db.app.options.projectId,admin:typeof core.rapidDelivery==='function'};
+                  }""")
+                  assert result['project']=='demo-tostada' and result['admin'],result
+                  student=pages['student']
+                  result=student.evaluate("""async () => {
+                    const f=await import('./firebase.js');
+                    await f.auth.authStateReady();
+                    if(!f.auth.currentUser)await f.signInAnonymously(f.auth);
+                    return {anonymous:f.auth.currentUser.isAnonymous,project:f.db.app.options.projectId};
+                  }""")
+                  assert result=={'anonymous':True,'project':'demo-tostada'},result
+                  print('Autenticación real de ambas aplicaciones contra emuladores: correcta')
+                  for ctx in contexts: ctx.close()
+                  browser.close()
+          finally:
+              server.shutdown()
+          PY
+          npx firebase emulators:exec --project demo-tostada --only firestore,auth "python -u tests/e2e-v129.py"
       - uses: actions/upload-artifact@v4
         if: always() && steps.v129.outcome == 'success'
         with:
