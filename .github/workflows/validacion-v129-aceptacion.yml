@@ -1480,6 +1480,43 @@ jobs:
                   }""",fixture)
                   assert order['cancelled'] and order['version']==3,order
                   print('Ciclo real de pedido administrativo: creación, modificación, cancelación',order)
+                  # Use the actual student adapter, never an administrator impersonating a student.
+                  put('centers/ies-santa-eulalia/config/access',{'hash':fixture['hash'],'active':True})
+                  student_order=student.evaluate("""async x=>{
+                    const f=await import('./firebase.js');
+                    await f.enterCode(x.code);
+                    const input={date:x.date,course:x.course,group:x.group,zone:x.zone,name:'Alumno',surname:'Prueba',units:[x.product],notes:'',allergy:''};
+                    const created=await f.saveOrder(input);
+                    if(created.order.owner!==f.auth.currentUser.uid||created.order.units.length!==1)throw Error('Pedido de alumno incorrecto');
+                    return {id:created.order.id,zone:created.order.zone,date:created.order.date};
+                  }""",fixture)
+                  print('Pedido real de Alumnado:',student_order)
+                  # Exercise the original changeUnit function in the actual management page.
+                  admin.wait_for_function("""id=>!!document.querySelector('[data-prep="'+id+':0"]')""",arg=student_order['id'],timeout=15000)
+                  admin.locator('[data-prep="'+student_order['id']+':0"]').check()
+                  admin.wait_for_function("""id=>document.querySelector('[data-prep="'+id+':0"]')?.checked===true""",arg=student_order['id'])
+                  prepared=admin.evaluate("""async id=>{
+                    const f=await import('./firebase.js');
+                    for(let i=0;i<30;i++){
+                      const o=await f.readOrder(id);
+                      if(o.prepared.includes(0))return true;
+                      await new Promise(r=>setTimeout(r,200));
+                    }
+                    return false;
+                  }""",student_order['id'])
+                  assert prepared,'La preparación no se guardó en Firestore'
+                  delivery=admin.evaluate("""async x=>{
+                    const f=await import('./firebase.js'),c=await import('./core.js');
+                    const result=await c.commitRapidDelivery({transact:fn=>f.runTransaction(f.db,fn),reference:f.ref,timestamp:f.serverTimestamp,id:x.id,collection:'orders',date:x.date,zone:x.zone,station:'e2e'});
+                    const saved=await f.readOrder(x.id);
+                    if(result.kind!=='paid'||!Object.hasOwn(saved.paid,'0'))throw Error('Cobro no persistido: '+JSON.stringify(result));
+                    const repeat=await c.commitRapidDelivery({transact:fn=>f.runTransaction(f.db,fn),reference:f.ref,timestamp:f.serverTimestamp,id:x.id,collection:'orders',date:x.date,zone:x.zone,station:'e2e'});
+                    if(repeat.kind==='paid')throw Error('Cobro duplicado');
+                    return {amount:result.amount,paid:saved.paid,prepared:saved.prepared};
+                  }""",student_order)
+                  assert '0' in delivery['paid'] and 0 in delivery['prepared'],delivery
+                  print('Preparación, entrega, cobro y protección de doble cobro:',delivery)
+
 
                   for ctx in contexts: ctx.close()
                   browser.close()
