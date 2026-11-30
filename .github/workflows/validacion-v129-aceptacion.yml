@@ -1206,8 +1206,23 @@ jobs:
               missing=names(original)-names(core)
               assert not missing,(app,sorted(missing))
               (root/'core.js').write_text(core)
+              shutil.copyfile('docs/tenant.mjs',root/'tenant.js')
+              f=root/'firebase.js'
+              source=f.read_text()
+              source="import {LEGACY_CENTER,centerId,scopedPath,readCenterLink} from './tenant.js';\n"+source
+              old="export const ref=(...p)=>doc(db,...p);\nexport const col=(...p)=>collection(db,...p);"
+              assert source.count(old)==1
+              source=source.replace(old,"export const center=centerId(readCenterLink(location.hash)?.center||LEGACY_CENTER);\nexport const ref=(...p)=>doc(db,...scopedPath(center,...p));\nexport const col=(...p)=>collection(db,...scopedPath(center,...p));")
+              f.write_text(source)
+              script=root/entry
+              content=script.read_text()
+              # Keep local records isolated by center; legacy records remain available only in the original center.
+              content="import {LEGACY_CENTER,scopedLocal} from './tenant.js';\nimport {center} from './firebase.js';\n"+content
+              content=re.sub(r'localStorage\.(getItem|setItem|removeItem)\(([^,\n()]+)(?=[,)])',r'localStorage.\1(center===LEGACY_CENTER?\2:scopedLocal(center,\2)',content)
+              script.write_text(content)
+
               sw=root/'sw.js'
-              sw.write_text(sw.read_text().replace("PREFIX+'109'","PREFIX+'129'"))
+              sw.write_text(sw.read_text().replace("PREFIX+'109'","PREFIX+'129'").replace('"./core.js",','"./core.js", "./tenant.js",'))
               for target in re.findall(r'from\s+[\x27\x22]([^\x27\x22]+)',(root/entry).read_text()):
                   if target.startswith('./'): assert (root/target).is_file(),target
           PY
@@ -1449,7 +1464,8 @@ jobs:
                       url='http://127.0.0.1:8080/v1/projects/demo-tostada/databases/(default)/documents/'+path
                       req=urllib.request.Request(url,data=json.dumps({'fields':{k:field(v) for k,v in data.items()}}).encode(),headers={'Content-Type':'application/json','Authorization':'Bearer owner'},method='PATCH')
                       with urllib.request.urlopen(req,timeout=10) as res:return json.load(res)
-                  put('days/'+fixture['date'],fixture['day'])
+                  put('centerDirectory/ies-santa-eulalia',{'name':'Centro de pruebas','active':True,'demo':False})
+                  put('centers/ies-santa-eulalia/days/'+fixture['date'],fixture['day'])
                   # Existing admin adapter may create orders without student membership.
                   order=admin.evaluate("""async x=>{
                     const f=await import('./firebase.js');
