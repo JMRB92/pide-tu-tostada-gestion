@@ -1,14 +1,14 @@
 name: Validación v1.29 - candidata y aceptación funcional
 on:
   workflow_dispatch:
-  push:
+  pull_request:
     branches: [validacion-v122]
-    paths:
-      - '.github/workflows/validacion-v129-aceptacion.yml'
+    types: [opened, synchronize, reopened]
 permissions:
   contents: read
 jobs:
   test:
+    if: github.event_name == 'pull_request' && github.head_ref == 'validacion-v129-aislada'
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     steps:
