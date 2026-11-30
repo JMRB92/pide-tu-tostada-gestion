@@ -1165,6 +1165,79 @@ jobs:
           p=Path('package.json');d=json.loads(p.read_text());d['scripts']['test']+=' tests/acceptance-v129.test.mjs';p.write_text(json.dumps(d,indent=2)+'\n')
           PY
           node --test tests/acceptance-v129.test.mjs
+      - uses: actions/checkout@v4
+        if: steps.v129.outcome == 'success'
+        with:
+          repository: JMRB92/pide-tu-tostada
+          ref: 7a4aa3bf130cd1e94ab121542f722027d4918d35
+          path: original-student
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        if: steps.v129.outcome == 'success'
+        with:
+          repository: JMRB92/pide-tu-tostada-gestion
+          ref: 93591ecd4c8b8d3a3f868f5a54138358fef8e7f1
+          path: original-admin
+          persist-credentials: false
+      - name: Integrar interfaces originales con lógica acumulativa
+        id: ui129
+        if: steps.v129.outcome == 'success'
+        shell: bash
+        run: |
+          set -eu
+          cd "$RUNNER_TEMP/tostada-tests"
+          mkdir -p ui/student ui/admin
+          for file in core.js index.html student.js style.css sw.js firebase.js bootstrap.js manifest.webmanifest icon-192.png icon-512.png michel.webp; do
+            cp "$GITHUB_WORKSPACE/original-student/$file" "ui/student/$file"
+          done
+          for file in QR-LICENSE.txt admin.js core.js index.html qr-local.js style.css sw.js firebase.js bootstrap.js manifest.webmanifest seed.json icon-192.png icon-512.png README.md; do
+            cp "$GITHUB_WORKSPACE/original-admin/$file" "ui/admin/$file"
+          done
+          python3 - <<'PY'
+          from pathlib import Path
+          import re, shutil
+          core=Path('docs/core.mjs').read_text()
+          for app,entry in [('student','student.js'),('admin','admin.js')]:
+              root=Path('ui')/app
+              original=(root/'core.js').read_text()
+              def names(s):
+                  return set(re.findall(r'export\s+(?:async\s+)?(?:function|const|class|let)\s+(\w+)',s))
+              missing=names(original)-names(core)
+              assert not missing,(app,sorted(missing))
+              (root/'core.js').write_text(core)
+              sw=root/'sw.js'
+              sw.write_text(sw.read_text().replace("PREFIX+'109'","PREFIX+'129'"))
+              for target in re.findall(r'from\s+[\x27\x22]([^\x27\x22]+)',(root/entry).read_text()):
+                  if target.startswith('./'): assert (root/target).is_file(),target
+          PY
+          for app in student admin; do
+            for file in ui/$app/*.js; do node --input-type=module --check < "$file"; done
+          done
+      - name: Pruebas de contratos de interfaces integradas
+        if: steps.ui129.outcome == 'success'
+        shell: bash
+        run: |
+          set -eu
+          cd "$RUNNER_TEMP/tostada-tests"
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          import assert from 'node:assert/strict';
+          const core=await import('./docs/core.mjs');
+          for(const [app,entry] of [['student','student.js'],['admin','admin.js']]){
+            const root='ui/'+app+'/';
+            const script=fs.readFileSync(root+entry,'utf8');
+            const imports=script.match(/import\s*\{([^}]+)\}\s*from\s*['"]\.\/core\.js['"]/);
+            assert.ok(imports,app);
+            for(const item of imports[1].split(','))assert.ok(Object.hasOwn(core,item.trim().split(/\s+as\s+/)[0]),app+': '+item);
+            const manifest=JSON.parse(fs.readFileSync(root+'manifest.webmanifest'));
+            for(const icon of manifest.icons)assert.ok(fs.existsSync(root+icon.src.replace(/^\.\//,'')),icon.src);
+            const sw=fs.readFileSync(root+'sw.js','utf8');
+            const list=sw.match(/const FILES=(\[[^\]]+\])/);
+            assert.ok(list,app);
+            for(const file of JSON.parse(list[1]))assert.ok(fs.existsSync(root+file.replace(/^\.\//,'')),app+': '+file);
+            console.log('Contratos de interfaz, módulos, manifiesto y caché correctos:',app);
+          }
+          JS
       - name: Inventario reproducible de la candidata v1.29
         if: always() && steps.v129.outcome == 'success'
         shell: bash
