@@ -5,7 +5,7 @@ on:
     branches: [validacion-v122]
     types: [opened, synchronize, reopened]
 permissions:
-  contents: read
+  contents: write
 jobs:
   test:
     if: github.event_name == 'pull_request' && github.head_ref == 'validacion-v129-aislada'
@@ -1273,6 +1273,33 @@ jobs:
           path: ${{ runner.temp }}/v129-artifacts
           retention-days: 7
           if-no-files-found: error
+      - name: Guardar ambas candidatas en rama de pruebas (sin despliegue)
+        if: steps.ui129.outcome == 'success' && github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -eu
+          target="$RUNNER_TEMP/tostada-preview"
+          git init "$target"
+          cd "$target"
+          git remote add origin "https://github.com/${{ github.repository }}.git"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config http.https://github.com/.extraheader "AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          if git ls-remote --exit-code --heads origin refs/heads/pruebas-v129 >/dev/null; then
+            git fetch --depth=1 origin pruebas-v129
+            git checkout -b pruebas-v129 FETCH_HEAD
+          else
+            git checkout --orphan pruebas-v129
+          fi
+          mkdir -p alumnado gestion
+          cp -a "$RUNNER_TEMP/tostada-tests/ui/student/." alumnado/
+          cp -a "$RUNNER_TEMP/tostada-tests/ui/admin/." gestion/
+          printf '%s\n' '# Candidatas v1.29 para pruebas' 'No verificadas completamente. No desplegar ni utilizar datos reales.' > README.md
+          git add alumnado gestion README.md
+          if ! git diff --cached --quiet; then git commit -m "Candidatas v1.29 de Alumnado y Gestión para pruebas"; fi
+          git push origin HEAD:refs/heads/pruebas-v129
       - name: Verificar lector QR local
         if: always() && steps.v129.outcome == 'success'
         shell: bash
