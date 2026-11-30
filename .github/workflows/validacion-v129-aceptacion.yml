@@ -1,14 +1,14 @@
 name: Validación v1.29 - candidata y aceptación funcional
 on:
   workflow_dispatch:
-  push:
+  pull_request:
     branches: [validacion-v122]
-    paths:
-      - '.github/workflows/validacion-v129-aceptacion.yml'
+    types: [opened, synchronize, reopened]
 permissions:
-  contents: read
+  contents: write
 jobs:
   test:
+    if: github.event_name == 'pull_request' && github.head_ref == 'validacion-v129-aislada'
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     steps:
@@ -1116,7 +1116,7 @@ jobs:
           assert 'docs/core.mjs' in targets, 'No se encontró la implementación esperada de CSV'
           print('Implementaciones corregidas:', targets)
           p=Path('tests/csv-v129.test.mjs')
-          p.write_text(r"""import {test} from 'node:test';
+          p.write_text(r'''import {test} from 'node:test';
           import assert from 'node:assert/strict';
           import {csv} from '../docs/core.mjs';
           for (const [label,value] of [
@@ -1127,11 +1127,134 @@ jobs:
             ['BOM antes de fórmula','\uFEFF=1+1'], ['espacio y tabulador',' \tTexto']
           ]) test('v1.29 CSV: '+label,()=>assert.equal(csv([[value]]),'\uFEFF"'+ "'" + value.replace(/"/g,'""')+'"'));
           test('v1.29 CSV conserva texto, separadores y comillas',()=>assert.equal(csv([['  Nombre','Tostada; tomate','A "B"'],[null,42,'texto normal']]),'\uFEFF"  Nombre";"Tostada; tomate";"A ""B"""\r\n"";"42";"texto normal"'));
-          """)
+          ''')
           pkg=Path('package.json')
           data=json.loads(pkg.read_text());data['version']='1.0.29';data['scripts']['test']+=' tests/csv-v129.test.mjs';pkg.write_text(json.dumps(data,indent=2)+'\n')
           PY
           node --test tests/csv-v129.test.mjs
+          python3 - <<'PY'
+          from pathlib import Path
+          import json
+          def change(file,old,new):
+           p=Path(file);s=p.read_text();assert s.count(old)==1,(file,old);p.write_text(s.replace(old,new))
+          change('docs/core.mjs','const prices=o.units.map((_,i)=>priceOf(o,i,d));','const prices=o.units.map(id=>Object.hasOwn(d.products||{},id)?d.products[id]?.price:undefined);')
+          change('docs/core.mjs','prices.some(n=>!Number.isInteger(n)||n<0)','prices.some(n=>!Number.isSafeInteger(n)||n<0)')
+          change('docs/core.mjs','const amount=prices.reduce((a,b)=>a+b,0);','const amount=prices.reduce((a,b)=>a+b,0);\n if(!Number.isSafeInteger(amount))return {kind:\'manual\',message:\'Revisa el importe\'};')
+          change('docs/core.mjs','Math.max(0,Number(day.limitUser)||0)','Math.max(0,Math.floor(Number.isFinite(Number(day.limitUser))?Number(day.limitUser):0))')
+          change('docs/core.mjs','source.filter(id=>day.products[id]?.active===true&&!day.products[id]?.retired)','source.filter(id=>typeof id===\'string\'&&Object.hasOwn(day.products||{},id)&&day.products[id]?.active===true&&!day.products[id]?.retired)')
+          change('docs/customize.mjs','const code=id();if(Object.hasOwn(base.products,code)||Object.hasOwn(products,code))','const code=id();if(typeof code!==\'string\'||!/^[A-Za-z0-9_-]{1,64}$/.test(code)||[\'__proto__\',\'constructor\',\'prototype\'].includes(code))throw Error(\'Identificador no válido.\');if(Object.hasOwn(base.products,code)||Object.hasOwn(products,code))')
+          change('docs/tenant.mjs',"c=p.get('centro'),code=p.get('codigo');if(!c)return null;", "c=p.get('centro'),code=p.get('codigo');if(p.getAll('centro').length>1||p.getAll('codigo').length>1)throw Error('Enlace ambiguo');if(!c){if(code!==null)throw Error('Falta el centro');return null;}")
+          p=Path('tests/acceptance-v129.test.mjs');p.write_text('''import {test} from 'node:test';
+          import assert from 'node:assert/strict';
+          import {rapidDelivery,repeatBasket} from '../docs/core.mjs';
+          import {catalogPatch,parseCatalog} from '../docs/customize.mjs';
+          import {readCenterLink} from '../docs/tenant.mjs';
+          const date='2030-01-10',ctx={date,zone:'ESO'},order={id:'a',date,zone:'ESO',units:['A'],paid:{},initialPrices:[100],version:1};
+          for(const [name,products] of [['ausente',{}],['sin precio',{A:{}}],['nulo',{A:{price:null}}],['decimal',{A:{price:1.5}}],['negativo',{A:{price:-1}}],['inseguro',{A:{price:Number.MAX_SAFE_INTEGER+1}}]])test('Gestión: cobro bloqueado con precio '+name,()=>assert.equal(rapidDelivery(order,{products},ctx).kind,'manual'));
+          test('Gestión: suma monetaria fuera del rango seguro',()=>assert.equal(rapidDelivery({...order,units:['A','A'],initialPrices:[100,100]},{products:{A:{price:Number.MAX_SAFE_INTEGER}}},ctx).kind,'manual'));
+          test('Gestión: precio válido conserva cobro',()=>assert.equal(rapidDelivery(order,{products:{A:{price:100}}},ctx).kind,'paid'));
+          for(const limitUser of [Infinity,NaN,-1,0])test('Alumnado: repetir con límite inválido '+limitUser,()=>assert.deepEqual(repeatBasket(['A'],{limitUser,products:{A:{active:true}}}),{accepted:[],omitted:1}));
+          test('Alumnado: límite decimal no aumenta unidades',()=>assert.deepEqual(repeatBasket(['A','A','A'],{limitUser:2.9,products:{A:{active:true}}}),{accepted:['A','A'],omitted:1}));
+          test('Alumnado: referencias heredadas no son productos',()=>assert.deepEqual(repeatBasket(['A'],{limitUser:3,products:Object.create({A:{active:true}})}),{accepted:[],omitted:1}));
+          const rows=parseCatalog('nombre;categoria;precio\\nAgua;Bebidas;1'),base={products:{},categories:[]};
+          for(const id of ['__proto__','constructor','prototype','a/b','',123,'x'.repeat(65)])test('Gestión: ID de catálogo inválido '+id,()=>assert.throws(()=>catalogPatch(base,rows,()=>id)));
+          test('Gestión: ID correcto',()=>assert.equal(catalogPatch(base,rows,()=> 'A-1').products['A-1'].price,100));
+          for(const link of ['#centro=centro-a&centro=centro-b','#centro=centro-a&codigo=1234567890&codigo=abcdefghij','#codigo=1234567890'])test('Alumnado: enlace ambiguo '+link,()=>assert.throws(()=>readCenterLink(link)));
+          test('Alumnado: enlace válido',()=>assert.deepEqual(readCenterLink('#centro=centro-a&codigo=1234567890'),{center:'centro-a',code:'1234567890'}));
+          ''')
+          p=Path('package.json');d=json.loads(p.read_text());d['scripts']['test']+=' tests/acceptance-v129.test.mjs';p.write_text(json.dumps(d,indent=2)+'\n')
+          PY
+          node --test tests/acceptance-v129.test.mjs
+      - uses: actions/checkout@v4
+        if: steps.v129.outcome == 'success'
+        with:
+          repository: JMRB92/pide-tu-tostada
+          ref: 7a4aa3bf130cd1e94ab121542f722027d4918d35
+          path: original-student
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        if: steps.v129.outcome == 'success'
+        with:
+          repository: JMRB92/pide-tu-tostada-gestion
+          ref: 93591ecd4c8b8d3a3f868f5a54138358fef8e7f1
+          path: original-admin
+          persist-credentials: false
+      - name: Integrar interfaces originales con lógica acumulativa
+        id: ui129
+        if: steps.v129.outcome == 'success'
+        shell: bash
+        run: |
+          set -eu
+          cd "$RUNNER_TEMP/tostada-tests"
+          mkdir -p ui/student ui/admin
+          for file in core.js index.html student.js style.css sw.js firebase.js bootstrap.js manifest.webmanifest icon-192.png icon-512.png michel.webp qr-local.js; do
+            cp "$GITHUB_WORKSPACE/original-student/$file" "ui/student/$file"
+          done
+          cp "$GITHUB_WORKSPACE/original-admin/QR-LICENSE.txt" ui/student/QR-LICENSE.txt
+          for file in QR-LICENSE.txt admin.js core.js index.html qr-local.js style.css sw.js firebase.js bootstrap.js manifest.webmanifest seed.json icon-192.png icon-512.png README.md; do
+            cp "$GITHUB_WORKSPACE/original-admin/$file" "ui/admin/$file"
+          done
+          python3 - <<'PY'
+          from pathlib import Path
+          import re, shutil
+          core=Path('docs/core.mjs').read_text()
+          for app,entry in [('student','student.js'),('admin','admin.js')]:
+              root=Path('ui')/app
+              original=(root/'core.js').read_text()
+              def names(s):
+                  return set(re.findall(r'export\s+(?:async\s+)?(?:function|const|class|let)\s+(\w+)',s))
+              missing=names(original)-names(core)
+              assert not missing,(app,sorted(missing))
+              (root/'core.js').write_text(core)
+              shutil.copyfile('docs/tenant.mjs',root/'tenant.js')
+              f=root/'firebase.js'
+              source=f.read_text()
+              source="import {LEGACY_CENTER,centerId,scopedPath,readCenterLink} from './tenant.js';\n"+source
+              old="export const ref=(...p)=>doc(db,...p);\nexport const col=(...p)=>collection(db,...p);"
+              assert source.count(old)==1
+              source=source.replace(old,"export const center=centerId(readCenterLink(location.hash)?.center||LEGACY_CENTER);\nexport const ref=(...p)=>doc(db,...scopedPath(center,...p));\nexport const col=(...p)=>collection(db,...scopedPath(center,...p));")
+              f.write_text(source)
+              script=root/entry
+              content=script.read_text()
+              # Keep local records isolated by center; legacy records remain available only in the original center.
+              content="import {LEGACY_CENTER,scopedLocal} from './tenant.js';\nimport {center} from './firebase.js';\n"+content
+              content=re.sub(r'localStorage\.(getItem|setItem|removeItem)\(([^,\n()]+)(?=[,)])',r'localStorage.\1(center===LEGACY_CENTER?\2:scopedLocal(center,\2)',content)
+              script.write_text(content)
+
+              sw=root/'sw.js'
+              sw.write_text(sw.read_text().replace("PREFIX+'109'","PREFIX+'129'").replace('"./core.js",','"./core.js", "./tenant.js",'))
+              for target in re.findall(r'from\s+[\x27\x22]([^\x27\x22]+)',(root/entry).read_text()):
+                  if target.startswith('./'): assert (root/target).is_file(),target
+          PY
+          for app in student admin; do
+            for file in ui/$app/*.js; do node --input-type=module --check < "$file"; done
+          done
+      - name: Pruebas de contratos de interfaces integradas
+        id: contracts129
+        if: steps.ui129.outcome == 'success'
+        shell: bash
+        run: |
+          set -eu
+          cd "$RUNNER_TEMP/tostada-tests"
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          import assert from 'node:assert/strict';
+          const core=await import('./docs/core.mjs');
+          for(const [app,entry] of [['student','student.js'],['admin','admin.js']]){
+            const root='ui/'+app+'/';
+            const script=fs.readFileSync(root+entry,'utf8');
+            const imports=script.match(/import\s*\{([^}]+)\}\s*from\s*['"]\.\/core\.js['"]/);
+            assert.ok(imports,app);
+            for(const item of imports[1].split(','))assert.ok(Object.hasOwn(core,item.trim().split(/\s+as\s+/)[0]),app+': '+item);
+            const manifest=JSON.parse(fs.readFileSync(root+'manifest.webmanifest'));
+            for(const icon of manifest.icons)assert.ok(fs.existsSync(root+icon.src.replace(/^\.\//,'')),icon.src);
+            const sw=fs.readFileSync(root+'sw.js','utf8');
+            const list=sw.match(/const FILES=(\[[^\]]+\])/);
+            assert.ok(list,app);
+            for(const file of JSON.parse(list[1]))assert.ok(fs.existsSync(root+file.replace(/^\.\//,'')),app+': '+file);
+            console.log('Contratos de interfaz, módulos, manifiesto y caché correctos:',app);
+          }
+          JS
       - name: Inventario reproducible de la candidata v1.29
         if: always() && steps.v129.outcome == 'success'
         shell: bash
@@ -1150,6 +1273,33 @@ jobs:
           path: ${{ runner.temp }}/v129-artifacts
           retention-days: 7
           if-no-files-found: error
+      - name: Guardar ambas candidatas en rama de pruebas (sin despliegue)
+        if: steps.ui129.outcome == 'success' && github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -eu
+          target="$RUNNER_TEMP/tostada-preview"
+          git init "$target"
+          cd "$target"
+          git remote add origin "https://github.com/${{ github.repository }}.git"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config http.https://github.com/.extraheader "AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          if git ls-remote --exit-code --heads origin refs/heads/pruebas-v129 >/dev/null; then
+            git fetch --depth=1 origin pruebas-v129
+            git checkout -b pruebas-v129 FETCH_HEAD
+          else
+            git checkout --orphan pruebas-v129
+          fi
+          mkdir -p alumnado gestion
+          cp -a "$RUNNER_TEMP/tostada-tests/ui/student/." alumnado/
+          cp -a "$RUNNER_TEMP/tostada-tests/ui/admin/." gestion/
+          printf '%s\n' '# Candidatas v1.29 para pruebas' 'No verificadas completamente. No desplegar ni utilizar datos reales.' > README.md
+          git add alumnado gestion README.md
+          if ! git diff --cached --quiet; then git commit -m "Candidatas v1.29 de Alumnado y Gestión para pruebas"; fi
+          git push origin HEAD:refs/heads/pruebas-v129
       - name: Verificar lector QR local
         if: always() && steps.v129.outcome == 'success'
         shell: bash
@@ -1204,6 +1354,203 @@ jobs:
           python -m playwright install --with-deps chromium
           python -u tests/sw_upgrade_browser.py
           TOSTADA_TEST_ROOT="$PWD/ui" python -u tests/dialogs_browser.py
+          python - <<'PY'
+          from pathlib import Path
+          from playwright.sync_api import sync_playwright
+          from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
+          from threading import Thread
+          from functools import partial
+          import json
+          server=ThreadingHTTPServer(('127.0.0.1',0),partial(SimpleHTTPRequestHandler,directory=str(Path('ui').resolve())))
+          Thread(target=server.serve_forever,daemon=True).start()
+          try:
+              with sync_playwright() as p:
+                  browser=p.chromium.launch()
+                  for app in ('student','admin'):
+                      ctx=browser.new_context()
+                      ctx.route('**/*',lambda route:route.continue_() if route.request.url.startswith('http://127.0.0.1:') else route.abort())
+                      page=ctx.new_page()
+                      origin=f'http://127.0.0.1:{server.server_port}/{app}/'
+                      page.goto(origin,wait_until='domcontentloaded')
+                      assert page.locator('html').get_attribute('lang')=='es'
+                      assert page.locator('#main').count()==1
+                      result=page.evaluate("""async () => {
+                          const core=await import('./core.js');
+                          const manifest=await (await fetch('./manifest.webmanifest')).json();
+                          const registration=await navigator.serviceWorker.register('./sw.js');
+                          await navigator.serviceWorker.ready;
+                          const files=await (await fetch('./sw.js')).text();
+                          return {core:typeof core.rapidDelivery==='function',icons:await Promise.all(manifest.icons.map(async i=>(await fetch(i.src)).ok)),cache:(await caches.keys()).some(k=>k.endsWith('129')),scope:registration.scope};
+                      }""")
+                      assert result['core'] and all(result['icons']) and result['cache'] and result['scope']==origin,(app,result)
+                      print('Interfaz real, módulo acumulativo, iconos y SW:',app,result)
+                      ctx.close()
+                  browser.close()
+          finally:
+              server.shutdown()
+          PY
+      - name: Conectar interfaces a Firebase emulado y probar pedidos desde Chromium
+        if: always() && steps.ui129.outcome == 'success'
+        shell: bash
+        run: |
+          set -eu
+          cd "$RUNNER_TEMP/tostada-tests"
+          npm install --no-audit --no-fund --no-save esbuild@0.25.0
+          cp -a ui ui-e2e
+          python - <<'PY'
+          from pathlib import Path
+          import re
+          for app in ('student','admin'):
+              p=Path('ui-e2e')/app/'firebase.js'
+              s=p.read_text()
+              s=re.sub(r'https://www\.gstatic\.com/firebasejs/11\.10\.0/firebase-(app|auth|firestore|app-check)\.js',r'firebase/\1',s)
+              s=s.replace('import {initializeAuth,','import {connectAuthEmulator,initializeAuth,').replace('import {getFirestore,','import {connectFirestoreEmulator,getFirestore,')
+              s,n=re.subn(r"initializeApp\(\{apiKey:.*?\},", "initializeApp({apiKey:'demo-key',authDomain:'localhost',projectId:'demo-tostada',appId:'demo-app'},",s,count=1)
+              assert n==1
+              anchor='db=getFirestore(app);'
+              assert s.count(anchor)==1
+              s=s.replace(anchor,anchor+"\nif(location.hostname!=='127.0.0.1')throw Error('Entorno de pruebas local obligatorio');\nconnectAuthEmulator(auth,'http://127.0.0.1:9099',{disableWarnings:true});\nconnectFirestoreEmulator(db,'127.0.0.1',8080);")
+              assert 'pide-tu-tostada.firebaseapp.com' not in s
+              p.write_text(s)
+          PY
+          for app in student admin; do
+            node_modules/.bin/esbuild "ui-e2e/$app/firebase.js" --bundle --format=esm --outfile="ui-e2e/$app/firebase.bundle.js"
+            mv "ui-e2e/$app/firebase.bundle.js" "ui-e2e/$app/firebase.js"
+          done
+          cat > tests/e2e-v129.py <<'PY'
+          from pathlib import Path
+          from playwright.sync_api import sync_playwright
+          from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
+          from threading import Thread
+          from functools import partial
+          import json, urllib.request
+          def request(url, data):
+              req=urllib.request.Request(url,data=json.dumps(data).encode(),headers={'Content-Type':'application/json','Authorization':'Bearer owner'},method='POST')
+              with urllib.request.urlopen(req,timeout=10) as r: return json.load(r)
+          admin_uid='YvonyUCyvEbBs18WWf8MiAUwWYu2'
+          request('http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/projects/demo-tostada/accounts',{'localId':admin_uid,'email':'admin@example.test','password':'Test-only-1234','emailVerified':True})
+          server=ThreadingHTTPServer(('127.0.0.1',0),partial(SimpleHTTPRequestHandler,directory=str(Path('ui-e2e').resolve())))
+          Thread(target=server.serve_forever,daemon=True).start()
+          try:
+              with sync_playwright() as p:
+                  browser=p.chromium.launch()
+                  contexts=[]
+                  pages={}
+                  for app in ('student','admin'):
+                      ctx=browser.new_context(service_workers='block')
+                      ctx.route('**/*',lambda route:route.continue_() if route.request.url.startswith('http://127.0.0.1:') else route.abort())
+                      page=ctx.new_page()
+                      page.goto(f'http://127.0.0.1:{server.server_port}/{app}/',wait_until='domcontentloaded')
+                      contexts.append(ctx);pages[app]=page
+                  admin=pages['admin']
+                  result=admin.evaluate("""async () => {
+                    const f=await import('./firebase.js');
+                    await f.auth.authStateReady();
+                    await f.signInWithEmailAndPassword(f.auth,'admin@example.test','Test-only-1234');
+                    if(f.auth.currentUser.uid!==f.ADMIN_UID)throw Error('UID incorrecto');
+                    const core=await import('./core.js');
+                    return {uid:f.auth.currentUser.uid,project:f.db.app.options.projectId,admin:typeof core.rapidDelivery==='function'};
+                  }""")
+                  assert result['project']=='demo-tostada' and result['admin'],result
+                  student=pages['student']
+                  result=student.evaluate("""async () => {
+                    const f=await import('./firebase.js');
+                    await f.auth.authStateReady();
+                    if(!f.auth.currentUser)await f.signInAnonymously(f.auth);
+                    return {anonymous:f.auth.currentUser.isAnonymous,project:f.db.app.options.projectId};
+                  }""")
+                  assert result=={'anonymous':True,'project':'demo-tostada'},result
+                  print('Autenticación real de ambas aplicaciones contra emuladores: correcta')
+                  # Test the original browser data adapters against the real rules.
+                  fixture=admin.evaluate("""async () => {
+                    const f=await import('./firebase.js'),c=await import('./core.js');
+                    const seed=await (await fetch('./seed.json')).json();
+                    const date=c.today(), now=Date.now();
+                    const course=Object.keys(seed.courses).find(k=>seed.courses[k].active&&seed.courses[k].groups.length);
+                    const product=Object.keys(seed.products).find(k=>seed.products[k].active);
+                    const group=seed.courses[course].groups[0];
+                    const code='E2E-local-2026',hash=await f.sha(code);
+                    const day={...seed,open:true,archived:false,archiving:false,limitUser:5,opensAt:f.Timestamp.fromMillis(now-3600000),cutoffAt:f.Timestamp.fromMillis(now+3600000),editAt:f.Timestamp.fromMillis(now+3600000)};
+                    return {date,course,group,product,code,hash,day:JSON.parse(JSON.stringify(day)),zone:seed.courses[course].zone};
+                  }""")
+                  # Fixtures are written only through the emulator administrator REST API.
+                  def field(v):
+                      if v is None:return {'nullValue':None}
+                      if isinstance(v,bool):return {'booleanValue':v}
+                      if isinstance(v,int):return {'integerValue':str(v)}
+                      if isinstance(v,float):return {'doubleValue':v}
+                      if isinstance(v,str):return {'stringValue':v}
+                      if isinstance(v,list):return {'arrayValue':{'values':[field(x) for x in v]}}
+                      if isinstance(v,dict):
+                          if 'seconds' in v and 'nanoseconds' in v and len(v)<=3:
+                              from datetime import datetime,timezone
+                              return {'timestampValue':datetime.fromtimestamp(v['seconds'],timezone.utc).isoformat().replace('+00:00','Z')}
+                          return {'mapValue':{'fields':{k:field(x) for k,x in v.items()}}}
+                      raise TypeError(v)
+                  def put(path,data):
+                      url='http://127.0.0.1:8080/v1/projects/demo-tostada/databases/(default)/documents/'+path
+                      req=urllib.request.Request(url,data=json.dumps({'fields':{k:field(v) for k,v in data.items()}}).encode(),headers={'Content-Type':'application/json','Authorization':'Bearer owner'},method='PATCH')
+                      with urllib.request.urlopen(req,timeout=10) as res:return json.load(res)
+                  put('centerDirectory/ies-santa-eulalia',{'name':'Centro de pruebas','active':True,'demo':False})
+                  put('centers/ies-santa-eulalia/days/'+fixture['date'],fixture['day'])
+                  # Existing admin adapter may create orders without student membership.
+                  order=admin.evaluate("""async x=>{
+                    const f=await import('./firebase.js');
+                    const input={date:x.date,course:x.course,group:x.group,zone:x.zone,name:'Prueba',surname:'Automatizada',units:[x.product],notes:'',allergy:''};
+                    const created=await f.saveOrder(input,{admin:true});
+                    if(created.order.units.length!==1||!created.secret)throw Error('Creación incorrecta');
+                    const edited=await f.saveOrder({...input,units:[x.product,x.product]},{admin:true,existingId:created.order.id});
+                    if(edited.order.units.length!==2||edited.order.version!==created.order.version+1)throw Error('Edición incorrecta');
+                    const cancelled=await f.saveOrder({reason:'Prueba local'},{admin:true,existingId:created.order.id,mode:'cancel'});
+                    if(!cancelled.order.cancelled)throw Error('Cancelación incorrecta');
+                    return {id:created.order.id,version:cancelled.order.version,cancelled:cancelled.order.cancelled};
+                  }""",fixture)
+                  assert order['cancelled'] and order['version']==3,order
+                  print('Ciclo real de pedido administrativo: creación, modificación, cancelación',order)
+                  # Use the actual student adapter, never an administrator impersonating a student.
+                  put('centers/ies-santa-eulalia/config/private',{'hash':fixture['hash'],'accessHash':fixture['hash'],'codeHash':fixture['hash'],'active':True})
+                  student_order=student.evaluate("""async x=>{
+                    const f=await import('./firebase.js');
+                    await f.enterCode(x.code);
+                    const input={date:x.date,course:x.course,group:x.group,zone:x.zone,name:'Alumno',surname:'Prueba',units:[x.product],notes:'',allergy:''};
+                    const created=await f.saveOrder(input);
+                    if(created.order.owner!==f.auth.currentUser.uid||created.order.units.length!==1)throw Error('Pedido de alumno incorrecto');
+                    return {id:created.order.id,zone:created.order.zone,date:created.order.date};
+                  }""",fixture)
+                  print('Pedido real de Alumnado:',student_order)
+                  # Exercise the original changeUnit function in the actual management page.
+                  admin.wait_for_function("""id=>!!document.querySelector('[data-prep="'+id+':0"]')""",arg=student_order['id'],timeout=15000)
+                  admin.locator('[data-prep="'+student_order['id']+':0"]').check()
+                  admin.wait_for_function("""id=>document.querySelector('[data-prep="'+id+':0"]')?.checked===true""",arg=student_order['id'])
+                  prepared=admin.evaluate("""async id=>{
+                    const f=await import('./firebase.js');
+                    for(let i=0;i<30;i++){
+                      const o=await f.readOrder(id);
+                      if(o.prepared.includes(0))return true;
+                      await new Promise(r=>setTimeout(r,200));
+                    }
+                    return false;
+                  }""",student_order['id'])
+                  assert prepared,'La preparación no se guardó en Firestore'
+                  delivery=admin.evaluate("""async x=>{
+                    const f=await import('./firebase.js'),c=await import('./core.js');
+                    const result=await c.commitRapidDelivery({transact:fn=>f.runTransaction(f.db,fn),reference:f.ref,timestamp:f.serverTimestamp,id:x.id,collection:'orders',date:x.date,zone:x.zone,station:'e2e'});
+                    const saved=await f.readOrder(x.id);
+                    if(result.kind!=='paid'||!Object.hasOwn(saved.paid,'0'))throw Error('Cobro no persistido: '+JSON.stringify(result));
+                    const repeat=await c.commitRapidDelivery({transact:fn=>f.runTransaction(f.db,fn),reference:f.ref,timestamp:f.serverTimestamp,id:x.id,collection:'orders',date:x.date,zone:x.zone,station:'e2e'});
+                    if(repeat.kind==='paid')throw Error('Cobro duplicado');
+                    return {amount:result.amount,paid:saved.paid,prepared:saved.prepared};
+                  }""",student_order)
+                  assert '0' in delivery['paid'] and 0 in delivery['prepared'],delivery
+                  print('Preparación, entrega, cobro y protección de doble cobro:',delivery)
+
+
+                  for ctx in contexts: ctx.close()
+                  browser.close()
+          finally:
+              server.shutdown()
+          PY
+          npx firebase emulators:exec --project demo-tostada --only firestore,auth "python -u tests/e2e-v129.py"
       - uses: actions/upload-artifact@v4
         if: always() && steps.v129.outcome == 'success'
         with:
