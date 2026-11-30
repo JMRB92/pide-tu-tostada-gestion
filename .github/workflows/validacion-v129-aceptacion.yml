@@ -1481,7 +1481,7 @@ jobs:
                   assert order['cancelled'] and order['version']==3,order
                   print('Ciclo real de pedido administrativo: creación, modificación, cancelación',order)
                   # Use the actual student adapter, never an administrator impersonating a student.
-                  put('centers/ies-santa-eulalia/config/access',{'hash':fixture['hash'],'active':True})
+                  put('centers/ies-santa-eulalia/config/private',{'hash':fixture['hash'],'accessHash':fixture['hash'],'codeHash':fixture['hash'],'active':True})
                   student_order=student.evaluate("""async x=>{
                     const f=await import('./firebase.js');
                     await f.enterCode(x.code);
