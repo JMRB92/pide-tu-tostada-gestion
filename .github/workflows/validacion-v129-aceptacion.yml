@@ -1116,7 +1116,7 @@ jobs:
           assert 'docs/core.mjs' in targets, 'No se encontró la implementación esperada de CSV'
           print('Implementaciones corregidas:', targets)
           p=Path('tests/csv-v129.test.mjs')
-          p.write_text(r"""import {test} from 'node:test';
+          p.write_text(r'''import {test} from 'node:test';
           import assert from 'node:assert/strict';
           import {csv} from '../docs/core.mjs';
           for (const [label,value] of [
@@ -1127,7 +1127,7 @@ jobs:
             ['BOM antes de fórmula','\uFEFF=1+1'], ['espacio y tabulador',' \tTexto']
           ]) test('v1.29 CSV: '+label,()=>assert.equal(csv([[value]]),'\uFEFF"'+ "'" + value.replace(/"/g,'""')+'"'));
           test('v1.29 CSV conserva texto, separadores y comillas',()=>assert.equal(csv([['  Nombre','Tostada; tomate','A "B"'],[null,42,'texto normal']]),'\uFEFF"  Nombre";"Tostada; tomate";"A ""B"""\r\n"";"42";"texto normal"'));
-          """)
+          ''')
           pkg=Path('package.json')
           data=json.loads(pkg.read_text());data['version']='1.0.29';data['scripts']['test']+=' tests/csv-v129.test.mjs';pkg.write_text(json.dumps(data,indent=2)+'\n')
           PY
