@@ -1419,6 +1419,52 @@ jobs:
                   }""")
                   assert result=={'anonymous':True,'project':'demo-tostada'},result
                   print('Autenticación real de ambas aplicaciones contra emuladores: correcta')
+                  # Test the original browser data adapters against the real rules.
+                  fixture=admin.evaluate("""async () => {
+                    const f=await import('./firebase.js'),c=await import('./core.js');
+                    const seed=await (await fetch('./seed.json')).json();
+                    const date=c.today(), now=Date.now();
+                    const course=Object.keys(seed.courses).find(k=>seed.courses[k].active&&seed.courses[k].groups.length);
+                    const product=Object.keys(seed.products).find(k=>seed.products[k].active);
+                    const group=seed.courses[course].groups[0];
+                    const code='E2E-local-2026',hash=await f.sha(code);
+                    const day={...seed,open:true,archived:false,archiving:false,limitUser:5,opensAt:f.Timestamp.fromMillis(now-3600000),cutoffAt:f.Timestamp.fromMillis(now+3600000),editAt:f.Timestamp.fromMillis(now+3600000)};
+                    return {date,course,group,product,code,hash,day:JSON.parse(JSON.stringify(day)),zone:seed.courses[course].zone};
+                  }""")
+                  # Fixtures are written only through the emulator administrator REST API.
+                  def field(v):
+                      if v is None:return {'nullValue':None}
+                      if isinstance(v,bool):return {'booleanValue':v}
+                      if isinstance(v,int):return {'integerValue':str(v)}
+                      if isinstance(v,float):return {'doubleValue':v}
+                      if isinstance(v,str):return {'stringValue':v}
+                      if isinstance(v,list):return {'arrayValue':{'values':[field(x) for x in v]}}
+                      if isinstance(v,dict):
+                          if 'seconds' in v and 'nanoseconds' in v and len(v)<=3:
+                              from datetime import datetime,timezone
+                              return {'timestampValue':datetime.fromtimestamp(v['seconds'],timezone.utc).isoformat().replace('+00:00','Z')}
+                          return {'mapValue':{'fields':{k:field(x) for k,x in v.items()}}}
+                      raise TypeError(v)
+                  def put(path,data):
+                      url='http://127.0.0.1:8080/v1/projects/demo-tostada/databases/(default)/documents/'+path
+                      req=urllib.request.Request(url,data=json.dumps({'fields':{k:field(v) for k,v in data.items()}}).encode(),headers={'Content-Type':'application/json','Authorization':'Bearer owner'},method='PATCH')
+                      with urllib.request.urlopen(req,timeout=10) as res:return json.load(res)
+                  put('days/'+fixture['date'],fixture['day'])
+                  # Existing admin adapter may create orders without student membership.
+                  order=admin.evaluate("""async x=>{
+                    const f=await import('./firebase.js');
+                    const input={date:x.date,course:x.course,group:x.group,zone:x.zone,name:'Prueba',surname:'Automatizada',units:[x.product],notes:'',allergy:''};
+                    const created=await f.saveOrder(input,{admin:true});
+                    if(created.order.units.length!==1||!created.secret)throw Error('Creación incorrecta');
+                    const edited=await f.saveOrder({...input,units:[x.product,x.product]},{admin:true,existingId:created.order.id});
+                    if(edited.order.units.length!==2||edited.order.version!==created.order.version+1)throw Error('Edición incorrecta');
+                    const cancelled=await f.saveOrder({reason:'Prueba local'},{admin:true,existingId:created.order.id,mode:'cancel'});
+                    if(!cancelled.order.cancelled)throw Error('Cancelación incorrecta');
+                    return {id:created.order.id,version:cancelled.order.version,cancelled:cancelled.order.cancelled};
+                  }""",fixture)
+                  assert order['cancelled'] and order['version']==3,order
+                  print('Ciclo real de pedido administrativo: creación, modificación, cancelación',order)
+
                   for ctx in contexts: ctx.close()
                   browser.close()
           finally:
