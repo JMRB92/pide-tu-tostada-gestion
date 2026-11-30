@@ -1187,9 +1187,10 @@ jobs:
           set -eu
           cd "$RUNNER_TEMP/tostada-tests"
           mkdir -p ui/student ui/admin
-          for file in core.js index.html student.js style.css sw.js firebase.js bootstrap.js manifest.webmanifest icon-192.png icon-512.png michel.webp; do
+          for file in core.js index.html student.js style.css sw.js firebase.js bootstrap.js manifest.webmanifest icon-192.png icon-512.png michel.webp qr-local.js; do
             cp "$GITHUB_WORKSPACE/original-student/$file" "ui/student/$file"
           done
+          cp "$GITHUB_WORKSPACE/original-admin/QR-LICENSE.txt" ui/student/QR-LICENSE.txt
           for file in QR-LICENSE.txt admin.js core.js index.html qr-local.js style.css sw.js firebase.js bootstrap.js manifest.webmanifest seed.json icon-192.png icon-512.png README.md; do
             cp "$GITHUB_WORKSPACE/original-admin/$file" "ui/admin/$file"
           done
@@ -1214,6 +1215,7 @@ jobs:
             for file in ui/$app/*.js; do node --input-type=module --check < "$file"; done
           done
       - name: Pruebas de contratos de interfaces integradas
+        id: contracts129
         if: steps.ui129.outcome == 'success'
         shell: bash
         run: |
@@ -1310,6 +1312,41 @@ jobs:
           python -m playwright install --with-deps chromium
           python -u tests/sw_upgrade_browser.py
           TOSTADA_TEST_ROOT="$PWD/ui" python -u tests/dialogs_browser.py
+          python - <<'PY'
+          from pathlib import Path
+          from playwright.sync_api import sync_playwright
+          from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
+          from threading import Thread
+          from functools import partial
+          import json
+          server=ThreadingHTTPServer(('127.0.0.1',0),partial(SimpleHTTPRequestHandler,directory=str(Path('ui').resolve())))
+          Thread(target=server.serve_forever,daemon=True).start()
+          try:
+              with sync_playwright() as p:
+                  browser=p.chromium.launch()
+                  for app in ('student','admin'):
+                      ctx=browser.new_context()
+                      ctx.route('**/*',lambda route:route.continue_() if route.request.url.startswith('http://127.0.0.1:') else route.abort())
+                      page=ctx.new_page()
+                      origin=f'http://127.0.0.1:{server.server_port}/{app}/'
+                      page.goto(origin,wait_until='domcontentloaded')
+                      assert page.locator('html').get_attribute('lang')=='es'
+                      assert page.locator('#main').count()==1
+                      result=page.evaluate("""async () => {
+                          const core=await import('./core.js');
+                          const manifest=await (await fetch('./manifest.webmanifest')).json();
+                          const registration=await navigator.serviceWorker.register('./sw.js');
+                          await navigator.serviceWorker.ready;
+                          const files=await (await fetch('./sw.js')).text();
+                          return {core:typeof core.rapidDelivery==='function',icons:await Promise.all(manifest.icons.map(async i=>(await fetch(i.src)).ok)),cache:(await caches.keys()).some(k=>k.endsWith('129')),scope:registration.scope};
+                      }""")
+                      assert result['core'] and all(result['icons']) and result['cache'] and result['scope']==origin,(app,result)
+                      print('Interfaz real, módulo acumulativo, iconos y SW:',app,result)
+                      ctx.close()
+                  browser.close()
+          finally:
+              server.shutdown()
+          PY
       - uses: actions/upload-artifact@v4
         if: always() && steps.v129.outcome == 'success'
         with:
