@@ -1132,6 +1132,39 @@ jobs:
           data=json.loads(pkg.read_text());data['version']='1.0.29';data['scripts']['test']+=' tests/csv-v129.test.mjs';pkg.write_text(json.dumps(data,indent=2)+'\n')
           PY
           node --test tests/csv-v129.test.mjs
+          python3 - <<'PY'
+          from pathlib import Path
+          import json
+          def change(file,old,new):
+           p=Path(file);s=p.read_text();assert s.count(old)==1,(file,old);p.write_text(s.replace(old,new))
+          change('docs/core.mjs','const prices=o.units.map((_,i)=>priceOf(o,i,d));','const prices=o.units.map(id=>Object.hasOwn(d.products||{},id)?d.products[id]?.price:undefined);')
+          change('docs/core.mjs','prices.some(n=>!Number.isInteger(n)||n<0)','prices.some(n=>!Number.isSafeInteger(n)||n<0)')
+          change('docs/core.mjs','const amount=prices.reduce((a,b)=>a+b,0);','const amount=prices.reduce((a,b)=>a+b,0);\n if(!Number.isSafeInteger(amount))return {kind:\'manual\',message:\'Revisa el importe\'};')
+          change('docs/core.mjs','Math.max(0,Number(day.limitUser)||0)','Math.max(0,Math.floor(Number.isFinite(Number(day.limitUser))?Number(day.limitUser):0))')
+          change('docs/core.mjs','source.filter(id=>day.products[id]?.active===true&&!day.products[id]?.retired)','source.filter(id=>typeof id===\'string\'&&Object.hasOwn(day.products||{},id)&&day.products[id]?.active===true&&!day.products[id]?.retired)')
+          change('docs/customize.mjs','const code=id();if(Object.hasOwn(base.products,code)||Object.hasOwn(products,code))','const code=id();if(typeof code!==\'string\'||!/^[A-Za-z0-9_-]{1,64}$/.test(code)||[\'__proto__\',\'constructor\',\'prototype\'].includes(code))throw Error(\'Identificador no válido.\');if(Object.hasOwn(base.products,code)||Object.hasOwn(products,code))')
+          change('docs/tenant.mjs',"c=p.get('centro'),code=p.get('codigo');if(!c)return null;", "c=p.get('centro'),code=p.get('codigo');if(p.getAll('centro').length>1||p.getAll('codigo').length>1)throw Error('Enlace ambiguo');if(!c){if(code!==null)throw Error('Falta el centro');return null;}")
+          p=Path('tests/acceptance-v129.test.mjs');p.write_text('''import {test} from 'node:test';
+          import assert from 'node:assert/strict';
+          import {rapidDelivery,repeatBasket} from '../docs/core.mjs';
+          import {catalogPatch,parseCatalog} from '../docs/customize.mjs';
+          import {readCenterLink} from '../docs/tenant.mjs';
+          const date='2030-01-10',ctx={date,zone:'ESO'},order={id:'a',date,zone:'ESO',units:['A'],paid:{},initialPrices:[100],version:1};
+          for(const [name,products] of [['ausente',{}],['sin precio',{A:{}}],['nulo',{A:{price:null}}],['decimal',{A:{price:1.5}}],['negativo',{A:{price:-1}}],['inseguro',{A:{price:Number.MAX_SAFE_INTEGER+1}}]])test('Gestión: cobro bloqueado con precio '+name,()=>assert.equal(rapidDelivery(order,{products},ctx).kind,'manual'));
+          test('Gestión: suma monetaria fuera del rango seguro',()=>assert.equal(rapidDelivery({...order,units:['A','A'],initialPrices:[100,100]},{products:{A:{price:Number.MAX_SAFE_INTEGER}}},ctx).kind,'manual'));
+          test('Gestión: precio válido conserva cobro',()=>assert.equal(rapidDelivery(order,{products:{A:{price:100}}},ctx).kind,'paid'));
+          for(const limitUser of [Infinity,NaN,-1,0])test('Alumnado: repetir con límite inválido '+limitUser,()=>assert.deepEqual(repeatBasket(['A'],{limitUser,products:{A:{active:true}}}),{accepted:[],omitted:1}));
+          test('Alumnado: límite decimal no aumenta unidades',()=>assert.deepEqual(repeatBasket(['A','A','A'],{limitUser:2.9,products:{A:{active:true}}}),{accepted:['A','A'],omitted:1}));
+          test('Alumnado: referencias heredadas no son productos',()=>assert.deepEqual(repeatBasket(['A'],{limitUser:3,products:Object.create({A:{active:true}})}),{accepted:[],omitted:1}));
+          const rows=parseCatalog('nombre;categoria;precio\\nAgua;Bebidas;1'),base={products:{},categories:[]};
+          for(const id of ['__proto__','constructor','prototype','a/b','',123,'x'.repeat(65)])test('Gestión: ID de catálogo inválido '+id,()=>assert.throws(()=>catalogPatch(base,rows,()=>id)));
+          test('Gestión: ID correcto',()=>assert.equal(catalogPatch(base,rows,()=> 'A-1').products['A-1'].price,100));
+          for(const link of ['#centro=centro-a&centro=centro-b','#centro=centro-a&codigo=1234567890&codigo=abcdefghij','#codigo=1234567890'])test('Alumnado: enlace ambiguo '+link,()=>assert.throws(()=>readCenterLink(link)));
+          test('Alumnado: enlace válido',()=>assert.deepEqual(readCenterLink('#centro=centro-a&codigo=1234567890'),{center:'centro-a',code:'1234567890'}));
+          ''')
+          p=Path('package.json');d=json.loads(p.read_text());d['scripts']['test']+=' tests/acceptance-v129.test.mjs';p.write_text(json.dumps(d,indent=2)+'\n')
+          PY
+          node --test tests/acceptance-v129.test.mjs
       - name: Inventario reproducible de la candidata v1.29
         if: always() && steps.v129.outcome == 'success'
         shell: bash
