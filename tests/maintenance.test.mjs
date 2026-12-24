@@ -90,3 +90,10 @@ test('ejecutar el CLI sin argumentos termina en dry-run sin proyecto ni escritur
   assert.match(result.stdout, /no se conecta a Firebase/);
   assert.doesNotMatch(result.stdout, /Archivado terminado/);
 });
+
+test('el mantenimiento no contiene operaciones de borrado de documentos', () => {
+  const source = readFileSync(new URL('../scripts/maintenance.mjs', import.meta.url), 'utf8');
+  assert.doesNotMatch(source, /deleteDoc|deleteAll|tx\.delete\(|batch\.delete\(/);
+  assert.doesNotMatch(source, /projectId\s*:\s*['"]/);
+  assert.match(source, /confirmedProject !== options\.projectId/);
+});
