@@ -1,12 +1,150 @@
-import {initializeApp,applicationDefault} from 'firebase-admin/app';
-import {getFirestore,FieldValue,FieldPath} from 'firebase-admin/firestore';
-import {today,addDays,dayConfig,aggregate,applyLedger,reservedUnits,emptyLedger,effective} from '../public/core.mjs';
-const projectId=process.env.FIREBASE_PROJECT_ID||'pide-tu-tostada';
-if(projectId!=='pide-tu-tostada')throw Error('Proyecto inesperado');
-initializeApp({credential:applicationDefault(),projectId});const db=getFirestore(),ref=(c,id)=>db.collection(c).doc(id);
-const ts=()=>FieldValue.serverTimestamp();
-async function refresh(){return db.runTransaction(async tx=>{const s=await tx.get(ref('config','main'));if(!s.exists)return null;const master=s.data(),start=today(),dates=Array.from({length:32},(_,i)=>addDays(start,i));const snapshots=await tx.getAll(...dates.map(d=>ref('days',d)));for(let i=0;i<dates.length;i++){const old=snapshots[i].data();if(old?.archived||old?.archiving||old?.revision===master.revision)continue;tx.set(ref('days',dates[i]),dayConfig(master,dates[i]),{merge:true})}return master})}
-async function cancelClosed(d){const day=await ref('days',d).get();if(!day.exists||day.data().open||day.data().archived||day.data().archiving)return;const q=await db.collection('orders').where('date','==',d).get();for(const s of q.docs)await db.runTransaction(async tx=>{const rr=s.ref,os=await tx.get(rr),o=os.data();if(!o||o.cancelled||Object.keys(o.paid||{}).length===o.units.length)return;const dayS=await tx.get(ref('days',d));if(dayS.data()?.open||dayS.data()?.archiving||dayS.data()?.archived)return;const dr=ref('daily',d),qr=ref('limits',o.quotaKey),[ds,qs]=await Promise.all([tx.get(dr),tx.get(qr)]);const next={...o,cancelled:true,cancelReason:'Día cerrado por cafetería',version:o.version+1,updatedAt:ts()};const ledger=applyLedger(ds.data()||emptyLedger(),o,next,d),quota=qs.data()||{used:0};const used=quota.used+reservedUnits(next).length-reservedUnits(o).length;if(used<0||ledger.ESO<0||ledger.CAF<0)throw Error('Contadores inconsistentes en '+d);tx.set(dr,ledger);tx.set(qr,{used,last:o.id,lastVersion:next.version});tx.set(rr,next)})}
-async function delDocs(docs){for(let i=0;i<docs.length;i+=400){const b=db.batch();for(const s of docs.slice(i,i+400))b.delete(s.ref||s);await b.commit()}}
-async function archive(d){const dr=ref('days',d),sr=ref('statistics',d);await db.runTransaction(async tx=>{const s=await tx.get(dr);if(s.exists&&!s.data().archived)tx.update(dr,{archiving:true,open:false})});const ds=await dr.get();if(!ds.exists||ds.data().archived)return false;let st=await sr.get();if(!st.exists){const q=await db.collection('orders').where('date','==',d).get(),summary=aggregate(q.docs.map(x=>x.data()),ds.data().products);await db.runTransaction(async tx=>{const old=await tx.get(sr);if(!old.exists)tx.set(sr,{date:d,...summary,archivedAt:ts()})});st=await sr.get()}if(!st.exists||st.data().date!==d||!Number.isInteger(st.data().requested)||!Number.isInteger(st.data().delivered))throw Error('Resumen no verificado: '+d);const q=await db.collection('orders').where('date','==',d).get();for(const o of q.docs){const priv=await ref('privateOrders',o.id).get();const grants=await o.ref.collection('grants').get();await delDocs(grants.docs);const b=db.batch();if(priv.exists)b.delete(ref('recovery',priv.data().hash));b.delete(ref('privateOrders',o.id));b.delete(o.ref);await b.commit()}const limits=await db.collection('limits').orderBy(FieldPath.documentId()).startAt(d+'_').endAt(d+'_\uf8ff').get();await delDocs(limits.docs);await ref('daily',d).delete();await dr.update({archived:true,archiving:false,open:false});return true}
-try{const master=await refresh();if(!master){console.log('Configuración no inicializada. Sin cambios.');process.exit(0)}const start=today(),until=addDays(start,-15);const future=effective(master,addDays(start,31));for(const [d,closed] of Object.entries(future.closed||{}))if(closed&&d>until&&d<=addDays(start,31))await cancelClosed(d);const q=await db.collection('days').where('date','<=',until).get();let done=0;for(const d of q.docs)if(!d.data().archived&&await archive(d.id))done++;const tests=await db.collection('testOrders').where('date','<=',until).get();await delDocs(tests.docs);await ref('maintenance','last').set({at:ts(),result:'ok',dates:done,source:'github-actions'},{merge:true});console.log(`Mantenimiento completado: ${done} fechas.`)}catch(e){console.error('Error de mantenimiento:',e.code||'error');try{await ref('maintenance','last').set({at:ts(),result:'error',source:'github-actions'},{merge:true})}catch{}process.exitCode=1}
+import { initializeApp, applicationDefault } from 'firebase-admin/app';
+import { getFirestore, FieldValue } from 'firebase-admin/firestore';
+import { today, addDays, aggregate } from '../public/core.mjs';
+import { pathToFileURL } from 'node:url';
+
+/**
+ * Safe maintenance policy:
+ * - Dry-run is the default.
+ * - No project is selected implicitly.
+ * - Apply requires --project and an exact --confirm-project match.
+ * - Archiving follows the app's 15-day cutoff.
+ * - Orders, payment records, recovery data, grants, ledgers and quotas are never deleted.
+ */
+
+export function parseArgs(args = []) {
+  const options = { apply: false, projectId: null, confirmedProject: null, explicitDryRun: false };
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (arg === '--apply') options.apply = true;
+    else if (arg === '--dry-run') options.explicitDryRun = true;
+    else if (arg === '--project') {
+      options.projectId = args[++i] || null;
+      if (!options.projectId || options.projectId.startsWith('--')) throw new Error('--project necesita un identificador.');
+    } else if (arg === '--confirm-project') {
+      options.confirmedProject = args[++i] || null;
+      if (!options.confirmedProject || options.confirmedProject.startsWith('--')) throw new Error('--confirm-project necesita el identificador exacto.');
+    } else {
+      throw new Error('Argumento no reconocido: ' + arg);
+    }
+  }
+  if (options.apply && options.explicitDryRun) throw new Error('No combines --apply y --dry-run.');
+  if (options.apply && (!options.projectId || options.confirmedProject !== options.projectId)) {
+    throw new Error('Para escribir se exige --project ID y --confirm-project ID con el mismo identificador exacto.');
+  }
+  if (!options.apply && options.confirmedProject) throw new Error('--confirm-project solo se admite junto a --apply.');
+  return options;
+}
+
+export function archiveCandidates(days, cutoff) {
+  return days
+    .filter(day => typeof day.date === 'string' && day.date <= cutoff && day.archived !== true && day.archiving !== true)
+    .sort((a, b) => a.date.localeCompare(b.date));
+}
+
+async function archiveDate(db, date) {
+  const dayRef = db.collection('days').doc(date);
+  const orderQuery = db.collection('orders').where('date', '==', date);
+  const statsRef = db.collection('statistics').doc(date);
+
+  return db.runTransaction(async tx => {
+    const [daySnap, orderSnap, statsSnap] = await Promise.all([
+      tx.get(dayRef),
+      tx.get(orderQuery),
+      tx.get(statsRef)
+    ]);
+    if (!daySnap.exists) return false;
+
+    const dayData = daySnap.data();
+    if (dayData.archived === true || dayData.archiving === true) return false;
+
+    const orders = orderSnap.docs.map(doc => doc.data());
+    const summary = aggregate(orders, dayData.products || {});
+
+    if (statsSnap.exists) {
+      const existing = statsSnap.data();
+      if (existing.date !== date || !Number.isInteger(existing.requested) || !Number.isInteger(existing.delivered)) {
+        throw new Error('Resumen existente no verificable: ' + date);
+      }
+    } else {
+      tx.create(statsRef, {
+        date,
+        ...summary,
+        ordersRetained: orders.length,
+        retentionPolicy: 'retain-orders-and-ledger-v1',
+        archivedAt: FieldValue.serverTimestamp()
+      });
+    }
+
+    tx.update(dayRef, {
+      open: false,
+      archiving: false,
+      archived: true,
+      archivedAt: FieldValue.serverTimestamp(),
+      archivePolicy: 'retain-orders-and-ledger-v1',
+      archiveSnapshot: {
+        open: dayData.open === true,
+        archived: dayData.archived === true,
+        archiving: dayData.archiving === true
+      }
+    });
+    return true;
+  });
+}
+
+export async function runMaintenance({ args = [], db = null, now = new Date(), log = console.log } = {}) {
+  const options = parseArgs(args);
+
+  if (!options.projectId) {
+    log('MODO DRY-RUN. No se ha indicado --project; no se conecta a Firebase y no se realiza ninguna escritura.');
+    log('Para consultar el listado: node scripts/maintenance.mjs --project ID');
+    log('Para aplicar el archivado reversible: node scripts/maintenance.mjs --project ID --apply --confirm-project ID');
+    return { mode: 'dry-run', projectId: null, candidates: [], writes: 0 };
+  }
+  if (!db) throw new Error('No hay conexión Firestore disponible para el proyecto indicado.');
+
+  const cutoff = addDays(today(now), -15);
+  const snapshot = await db.collection('days').where('date', '<=', cutoff).get();
+  const candidates = archiveCandidates(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })), cutoff);
+
+  log(`Proyecto: ${options.projectId} · criterio de la app: fecha <= ${cutoff} (15 días)`);
+  log(`Fechas candidatas: ${candidates.length}`);
+  for (const day of candidates) log(`- ${day.date}${day.open ? ' · abierta (se cerrará al archivar)' : ''}`);
+
+  if (!options.apply) {
+    log('DRY-RUN terminado: solo lecturas; no se ha modificado ningún documento.');
+    return { mode: 'dry-run', projectId: options.projectId, cutoff, candidates: candidates.map(day => day.date), writes: 0 };
+  }
+
+  let archived = 0;
+  for (const day of candidates) {
+    if (await archiveDate(db, day.date)) {
+      archived += 1;
+      log(`Archivada de forma reversible: ${day.date} · pedidos y movimientos conservados.`);
+    }
+  }
+  log(`Archivado terminado: ${archived} fechas. No se ha eliminado ningún pedido ni movimiento económico.`);
+  return { mode: 'apply', projectId: options.projectId, cutoff, archived, writes: archived };
+}
+
+async function main() {
+  const args = process.argv.slice(2);
+  const options = parseArgs(args);
+  if (!options.projectId) {
+    await runMaintenance({ args });
+    return;
+  }
+  const app = initializeApp({ credential: applicationDefault(), projectId: options.projectId });
+  try {
+    await runMaintenance({ args, db: getFirestore(app) });
+  } finally {
+    await app.delete();
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch(error => {
+    console.error('Mantenimiento detenido sin continuar:', error.message);
+    process.exitCode = 1;
+  });
+}
