@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { archiveCandidates, parseArgs, runMaintenance } from '../scripts/maintenance.mjs';
 
 test('sin argumentos: dry-run, sin proyecto, sin conexión ni escrituras', async () => {
@@ -80,4 +81,12 @@ test('la PWA de gestión consulta y activa la última versión al abrir', () => 
   assert.match(html, /Gestión v1\.10/);
   assert.match(worker, /CACHE=PREFIX\+'110'/);
   assert.match(worker, /skipWaiting\(\)/);
+});
+
+test('ejecutar el CLI sin argumentos termina en dry-run sin proyecto ni escrituras', () => {
+  const result = spawnSync(process.execPath, ['scripts/maintenance.mjs'], { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /MODO DRY-RUN/);
+  assert.match(result.stdout, /no se conecta a Firebase/);
+  assert.doesNotMatch(result.stdout, /Archivado terminado/);
 });
