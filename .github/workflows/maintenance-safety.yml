@@ -24,7 +24,13 @@ jobs:
           cache: npm
       - name: Install locked dependencies
         run: npm ci --no-audit --no-fund
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
       - name: Check maintenance syntax
         run: node --check scripts/maintenance.mjs
       - name: Unit tests (including read-only maintenance dry-run)
         run: npm test
+      - name: Legacy rules regression tests (non-deployable fixture)
+        run: npm run test:rules
