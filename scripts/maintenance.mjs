@@ -1,6 +1,6 @@
 import { initializeApp, applicationDefault } from 'firebase-admin/app';
 import { getFirestore, FieldValue } from 'firebase-admin/firestore';
-import { today, addDays, aggregate } from '../public/core.mjs';
+import { today, addDays, aggregate, validSummary } from '../core.js';
 import { pathToFileURL } from 'node:url';
 
 /**
@@ -61,15 +61,13 @@ async function archiveDate(db, date) {
     const orders = orderSnap.docs.map(doc => doc.data());
     const summary = aggregate(orders, dayData.products || {});
 
+    const completeSummary = { date, ...summary };
+    if (!validSummary(completeSummary, date)) throw new Error('Resumen calculado no verificable: ' + date);
     if (statsSnap.exists) {
-      const existing = statsSnap.data();
-      if (existing.date !== date || !Number.isInteger(existing.requested) || !Number.isInteger(existing.delivered)) {
-        throw new Error('Resumen existente no verificable: ' + date);
-      }
+      if (!validSummary(statsSnap.data(), date)) throw new Error('Resumen existente no verificable: ' + date);
     } else {
       tx.create(statsRef, {
-        date,
-        ...summary,
+        ...completeSummary,
         ordersRetained: orders.length,
         retentionPolicy: 'retain-orders-and-ledger-v1',
         archivedAt: FieldValue.serverTimestamp()
