@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { archiveCandidates, parseArgs, runMaintenance } from '../scripts/maintenance.mjs';
 
 test('sin argumentos: dry-run, sin proyecto, sin conexión ni escrituras', async () => {
@@ -68,4 +69,15 @@ test('el plan conserva solo fechas vencidas no archivadas', () => {
     { date: '2026-12-12', archived: false }
   ], '2026-12-09');
   assert.deepEqual(result.map(x => x.date), ['2026-12-01', '2026-12-05']);
+});
+
+test('la PWA de gestión consulta y activa la última versión al abrir', () => {
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const worker = readFileSync(new URL('../sw.js', import.meta.url), 'utf8');
+  assert.match(html, /registration\.update\(\)/);
+  assert.match(html, /updateViaCache:'none'/);
+  assert.match(html, /controllerchange/);
+  assert.match(html, /Gestión v1\.10/);
+  assert.match(worker, /CACHE=PREFIX\+'110'/);
+  assert.match(worker, /skipWaiting\(\)/);
 });
